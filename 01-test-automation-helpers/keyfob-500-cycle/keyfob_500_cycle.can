@@ -1,0 +1,533 @@
+/*@!Encoding:1252*/
+/*
+ * keyfob_500_cycle.can
+ *
+ * Generic, sanitized CAPL helper for 500-cycle key fob lock/unlock testing
+ * in Vector CANoe.
+ *
+ * Replace the generic message IDs/signals below with entries from your DBC.
+ */
+
+includes
+{
+}
+
+variables
+{
+  /* ---------------- User Configuration ---------------- */
+  const dword kTargetCycles         = 500;
+  const int   kUseDoublePressUnlock = 1;     /* 1 = double press (all doors), 0 = single press (driver door) */
+  const int   kCheckAckFlash        = 0;     /* 1 = verify ack flash pulses, 0 = status feedback only */
+  const int   kTestPlayProtection   = 0;     /* 1 = skip cooldowns to stress play protection */
+  const int   kMaxRetriesPerStep    = 1;
+
+  /* Timing constants (ms) - adjust to match target ECU specification */
+  const dword kMotorSettleMs        = 500;   /* e.g. 250 ms drive + 50 ms brake + 200 ms margin */
+  const dword kDoublePressGapMs     = 400;   /* must stay inside the 3000 ms double-press window */
+  const dword kFeedbackTimeoutMs    = 1500;  /* max wait for lock status update */
+  const dword kInterCycleGapMs      = 3200;  /* > 3000 ms avoids accidental double-press lock horn chirp */
+  const dword kPlayProtDecMs        = 5000;  /* idle time for BCM play-protection counter to decrement by 1 */
+  const dword kPlayProtReleaseMs    = 10500; /* 2 decrement periods + small margin */
+  const int   kPlayProtThreshold    = 10;    /* conservative bench default; set to your ECU limit */
+
+  /* Command byte encoding (generic RKE payload layout) */
+  const byte  kCmdLock              = 0x01;
+  const byte  kCmdUnlock            = 0x02;
+  const byte  kCmdFrontTrunk        = 0x03;
+  const byte  kCmdPanic             = 0x04;
+  const byte  kCmdPrecondition      = 0x05;
+
+  /* Lock status encoding (generic feedback values) */
+  const byte  kStateUnlocked        = 0x00;
+  const byte  kStateLocked          = 0x01;
+  const byte  kStateDriverUnlocked  = 0x02;
+  const byte  kStateUnavailable     = 0x03;  /* open circuit or faulted feedback */
+
+  /* Generic placeholder CAN message IDs (replace with DBC symbols) */
+  const dword kIdKeyFobCmd          = 0x201;
+  const dword kIdDoorLockStatus     = 0x202;
+  const dword kIdAckFlash           = 0x203;
+
+  /* Simulated fob identity and rolling counter */
+  const dword kSimulatedFobId       = 0x00001234;
+  dword gRollingCounter             = 1;
+
+  /* ---------------- Test State Machine ---------------- */
+  enum TestState
+  {
+    ST_IDLE = 0,
+    ST_SEND_LOCK,
+    ST_WAIT_LOCK_FEEDBACK,
+    ST_SETTLE_AFTER_LOCK,
+    ST_SEND_UNLOCK_1,
+    ST_DOUBLE_PRESS_GAP,
+    ST_SEND_UNLOCK_2,
+    ST_WAIT_UNLOCK_FEEDBACK,
+    ST_COOLDOWN_PLAY_PROT,
+    ST_NEXT_CYCLE,
+    ST_DONE
+  };
+
+  enum TestState gState = ST_IDLE;
+  enum TestState gPausedState = ST_IDLE;
+  int   gPaused = 0;
+
+  /* Counters and tracking */
+  dword gCycleIndex         = 0;
+  dword gPassCount          = 0;
+  dword gFailCount          = 0;
+  dword gTimeoutCount       = 0;
+  dword gUnavailableCount   = 0;
+  dword gRetryCount         = 0;
+  int   gPlayProtModelCount = 0;
+
+  byte  gCurrentLockState   = 0xFF;
+  byte  gLastAckFlashState  = 0;
+  dword gAckFlashEdges      = 0;
+  dword gCmdTimestampMs     = 0;
+  dword gLastLockLatencyMs  = 0;
+  dword gLastUnlockLatencyMs= 0;
+  int   gLockOkThisCycle    = 0;
+  int   gUnlockOkThisCycle  = 0;
+  int   gCycleHasFault      = 0;
+
+  /* CSV logging handle */
+  dword gCsvHandle = 0;
+
+  /* Timers */
+  msTimer tStep;
+  msTimer tFeedbackTimeout;
+  msTimer tPlayProtDecay;
+}
+
+void openCsvLog()
+{
+  char header[200];
+  gCsvHandle = openFileWrite("keyfob_500_cycle_results.csv", 0);
+  if (gCsvHandle != 0)
+  {
+    snprintf(header, elcount(header),
+             "cycle,lock_ok,unlock_ok,lock_latency_ms,unlock_latency_ms,rolling_counter,lock_state_end,ack_edges,result\n");
+    filePutString(header, elcount(header), gCsvHandle);
+  }
+  else
+  {
+    write("[WARN] Could not open CSV log file. Continuing with Write window output only.");
+  }
+}
+
+void writeCsvRow(const char resultText[])
+{
+  char line[256];
+  if (gCsvHandle == 0)
+  {
+    return;
+  }
+
+  snprintf(line, elcount(line),
+           "%lu,%d,%d,%lu,%lu,%lu,%u,%lu,%s\n",
+           gCycleIndex,
+           gLockOkThisCycle,
+           gUnlockOkThisCycle,
+           gLastLockLatencyMs,
+           gLastUnlockLatencyMs,
+           gRollingCounter,
+           gCurrentLockState,
+           gAckFlashEdges,
+           resultText);
+  filePutString(line, elcount(line), gCsvHandle);
+}
+
+void closeCsvLog()
+{
+  if (gCsvHandle != 0)
+  {
+    fileClose(gCsvHandle);
+    gCsvHandle = 0;
+  }
+}
+
+dword nextRollingCounter()
+{
+  if (gRollingCounter == 0xFFFFFFFF)
+  {
+    gRollingCounter = 1;
+  }
+  else
+  {
+    gRollingCounter++;
+  }
+  return gRollingCounter;
+}
+
+void sendKeyFobCommand(byte cmd)
+{
+  message * msg;
+  dword rc;
+
+  msg.id  = kIdKeyFobCmd;
+  msg.dlc = 8;
+
+  rc = nextRollingCounter();
+
+  /*
+   * Generic payload layout (replace with DBC signal assignments):
+   *   Byte 0..3 : 32-bit rolling counter (big-endian)
+   *   Byte 4    : command byte (0x01 lock, 0x02 unlock, etc.)
+   *   Byte 5..7 : truncated fob ID or bench tag (add MAC/CRC as required)
+   */
+  msg.byte(0) = (byte)((rc >> 24) & 0xFF);
+  msg.byte(1) = (byte)((rc >> 16) & 0xFF);
+  msg.byte(2) = (byte)((rc >> 8)  & 0xFF);
+  msg.byte(3) = (byte)(rc & 0xFF);
+  msg.byte(4) = cmd;
+  msg.byte(5) = (byte)((kSimulatedFobId >> 16) & 0xFF);
+  msg.byte(6) = (byte)((kSimulatedFobId >> 8)  & 0xFF);
+  msg.byte(7) = (byte)(kSimulatedFobId & 0xFF);
+
+  output(msg);
+
+  gCmdTimestampMs = timeNow() / 100;
+  gAckFlashEdges  = 0;
+
+  gPlayProtModelCount++;
+  cancelTimer(tPlayProtDecay);
+  setTimer(tPlayProtDecay, kPlayProtDecMs);
+}
+
+void printSummary(const char reason[])
+{
+  write("============================================================");
+  write("Key Fob %lu-Cycle Run Finished (%s)", kTargetCycles, reason);
+  write("  Cycles attempted : %lu", gCycleIndex);
+  write("  Pass             : %lu", gPassCount);
+  write("  Fail             : %lu", gFailCount);
+  write("  Timeouts         : %lu", gTimeoutCount);
+  write("  Unavailable (0x3): %lu", gUnavailableCount);
+  write("  Final rolling ctr: %lu", gRollingCounter);
+  write("============================================================");
+}
+
+void resetStats()
+{
+  cancelTimer(tStep);
+  cancelTimer(tFeedbackTimeout);
+  cancelTimer(tPlayProtDecay);
+
+  gState               = ST_IDLE;
+  gPaused              = 0;
+  gCycleIndex          = 0;
+  gPassCount           = 0;
+  gFailCount           = 0;
+  gTimeoutCount        = 0;
+  gUnavailableCount    = 0;
+  gRetryCount          = 0;
+  gPlayProtModelCount  = 0;
+  gLockOkThisCycle     = 0;
+  gUnlockOkThisCycle   = 0;
+  gCycleHasFault       = 0;
+  gLastLockLatencyMs   = 0;
+  gLastUnlockLatencyMs = 0;
+
+  write("[INFO] Counters reset. Press 's' to start %lu cycles.", kTargetCycles);
+}
+
+void finishCycle()
+{
+  if (gLockOkThisCycle && gUnlockOkThisCycle && !gCycleHasFault)
+  {
+    gPassCount++;
+    writeCsvRow("PASS");
+  }
+  else
+  {
+    gFailCount++;
+    writeCsvRow("FAIL");
+  }
+
+  if (gCycleIndex % 25 == 0 || gCycleIndex == kTargetCycles)
+  {
+    write("[PROGRESS] Cycle %lu/%lu | Pass: %lu | Fail: %lu | Timeouts: %lu | Unavail: %lu",
+          gCycleIndex, kTargetCycles, gPassCount, gFailCount, gTimeoutCount, gUnavailableCount);
+  }
+
+  if (gCycleIndex >= kTargetCycles)
+  {
+    gState = ST_DONE;
+    closeCsvLog();
+    printSummary("COMPLETED");
+    return;
+  }
+
+  if (!kTestPlayProtection && gPlayProtModelCount >= (kPlayProtThreshold - 1))
+  {
+    write("[INFO] Play-protection model near threshold (%d). Cooling down for %lu ms.",
+          gPlayProtModelCount, kPlayProtReleaseMs);
+    gState = ST_COOLDOWN_PLAY_PROT;
+    setTimer(tStep, kPlayProtReleaseMs);
+  }
+  else
+  {
+    gState = ST_NEXT_CYCLE;
+    setTimer(tStep, kInterCycleGapMs);
+  }
+}
+
+void startNextCycle()
+{
+  gCycleIndex++;
+  gRetryCount          = 0;
+  gLockOkThisCycle     = 0;
+  gUnlockOkThisCycle   = 0;
+  gCycleHasFault       = 0;
+  gLastLockLatencyMs   = 0;
+  gLastUnlockLatencyMs = 0;
+
+  gState = ST_SEND_LOCK;
+  setTimer(tStep, 10);
+}
+
+on start
+{
+  write("[INFO] Key Fob 500-Cycle Helper loaded.");
+  write("[INFO] Controls: 's' = start, 'p' = pause/resume, 'x' = abort, 'r' = reset.");
+}
+
+on stopMeasurement
+{
+  if (gState != ST_IDLE && gState != ST_DONE)
+  {
+    printSummary("MEASUREMENT STOPPED");
+  }
+  closeCsvLog();
+}
+
+on key 's'
+{
+  if (gState == ST_IDLE || gState == ST_DONE)
+  {
+    resetStats();
+    openCsvLog();
+    write("[INFO] Starting %lu-cycle key fob test (double-press unlock=%d, play-prot stress=%d).",
+          kTargetCycles, kUseDoublePressUnlock, kTestPlayProtection);
+    startNextCycle();
+  }
+}
+
+on key 'p'
+{
+  if (gState == ST_IDLE || gState == ST_DONE)
+  {
+    return;
+  }
+
+  if (!gPaused)
+  {
+    gPaused = 1;
+    gPausedState = gState;
+    cancelTimer(tStep);
+    cancelTimer(tFeedbackTimeout);
+    write("[INFO] Paused at cycle %lu.", gCycleIndex);
+  }
+  else
+  {
+    gPaused = 0;
+    gState = gPausedState;
+    write("[INFO] Resumed at cycle %lu.", gCycleIndex);
+    setTimer(tStep, 100);
+  }
+}
+
+on key 'x'
+{
+  if (gState != ST_IDLE && gState != ST_DONE)
+  {
+    cancelTimer(tStep);
+    cancelTimer(tFeedbackTimeout);
+    gState = ST_DONE;
+    closeCsvLog();
+    printSummary("ABORTED BY USER");
+  }
+}
+
+on key 'r'
+{
+  if (gState == ST_IDLE || gState == ST_DONE)
+  {
+    resetStats();
+  }
+}
+
+on message *
+{
+  dword nowMs;
+  byte  flashVal;
+
+  if (this.id == kIdDoorLockStatus)
+  {
+    gCurrentLockState = this.byte(0);
+    nowMs = timeNow() / 100;
+
+    if (gCurrentLockState == kStateUnavailable &&
+        (gState == ST_WAIT_LOCK_FEEDBACK || gState == ST_WAIT_UNLOCK_FEEDBACK))
+    {
+      cancelTimer(tFeedbackTimeout);
+      gUnavailableCount++;
+      gCycleHasFault = 1;
+      write("[FAIL] Cycle %lu: Door lock status reported UNAVAILABLE (0x3). Check harness/actuator load.",
+            gCycleIndex);
+      finishCycle();
+      return;
+    }
+
+    if (gState == ST_WAIT_LOCK_FEEDBACK && gCurrentLockState == kStateLocked)
+    {
+      cancelTimer(tFeedbackTimeout);
+      gLockOkThisCycle = 1;
+      gLastLockLatencyMs = nowMs - gCmdTimestampMs;
+      gRetryCount = 0;
+      gState = ST_SETTLE_AFTER_LOCK;
+      setTimer(tStep, kMotorSettleMs);
+    }
+    else if (gState == ST_WAIT_UNLOCK_FEEDBACK)
+    {
+      if ((kUseDoublePressUnlock && gCurrentLockState == kStateUnlocked) ||
+          (!kUseDoublePressUnlock &&
+           (gCurrentLockState == kStateUnlocked || gCurrentLockState == kStateDriverUnlocked)))
+      {
+        cancelTimer(tFeedbackTimeout);
+        gUnlockOkThisCycle = 1;
+        gLastUnlockLatencyMs = nowMs - gCmdTimestampMs;
+        finishCycle();
+      }
+    }
+  }
+
+  if (kCheckAckFlash && this.id == kIdAckFlash)
+  {
+    flashVal = this.byte(0) & 0x01;
+    if (flashVal == 1 && gLastAckFlashState == 0)
+    {
+      gAckFlashEdges++;
+    }
+    gLastAckFlashState = flashVal;
+  }
+}
+
+on timer tPlayProtDecay
+{
+  if (gPlayProtModelCount > 0)
+  {
+    gPlayProtModelCount--;
+    if (gPlayProtModelCount > 0)
+    {
+      setTimer(tPlayProtDecay, kPlayProtDecMs);
+    }
+  }
+}
+
+on timer tStep
+{
+  if (gPaused)
+  {
+    return;
+  }
+
+  switch (gState)
+  {
+    case ST_SEND_LOCK:
+      sendKeyFobCommand(kCmdLock);
+      gState = ST_WAIT_LOCK_FEEDBACK;
+      setTimer(tFeedbackTimeout, kFeedbackTimeoutMs);
+      break;
+
+    case ST_SETTLE_AFTER_LOCK:
+      gState = ST_SEND_UNLOCK_1;
+      setTimer(tStep, 50);
+      break;
+
+    case ST_SEND_UNLOCK_1:
+      sendKeyFobCommand(kCmdUnlock);
+      if (kUseDoublePressUnlock)
+      {
+        gState = ST_DOUBLE_PRESS_GAP;
+        setTimer(tStep, kDoublePressGapMs);
+      }
+      else
+      {
+        gState = ST_WAIT_UNLOCK_FEEDBACK;
+        setTimer(tFeedbackTimeout, kFeedbackTimeoutMs);
+      }
+      break;
+
+    case ST_DOUBLE_PRESS_GAP:
+      gState = ST_SEND_UNLOCK_2;
+      setTimer(tStep, 10);
+      break;
+
+    case ST_SEND_UNLOCK_2:
+      sendKeyFobCommand(kCmdUnlock);
+      gState = ST_WAIT_UNLOCK_FEEDBACK;
+      setTimer(tFeedbackTimeout, kFeedbackTimeoutMs);
+      break;
+
+    case ST_COOLDOWN_PLAY_PROT:
+      gPlayProtModelCount = 0;
+      startNextCycle();
+      break;
+
+    case ST_NEXT_CYCLE:
+      startNextCycle();
+      break;
+
+    default:
+      break;
+  }
+}
+
+on timer tFeedbackTimeout
+{
+  if (gPaused)
+  {
+    return;
+  }
+
+  if (gState == ST_WAIT_LOCK_FEEDBACK)
+  {
+    gTimeoutCount++;
+    if (gRetryCount < kMaxRetriesPerStep)
+    {
+      gRetryCount++;
+      write("[WARN] Cycle %lu: Lock feedback timeout. Retrying (%lu/%d).",
+            gCycleIndex, gRetryCount, kMaxRetriesPerStep);
+      gState = ST_SEND_LOCK;
+      setTimer(tStep, kMotorSettleMs);
+    }
+    else
+    {
+      gCycleHasFault = 1;
+      write("[FAIL] Cycle %lu: Lock feedback timeout after retry (state=0x%02X).",
+            gCycleIndex, gCurrentLockState);
+      finishCycle();
+    }
+  }
+  else if (gState == ST_WAIT_UNLOCK_FEEDBACK)
+  {
+    gTimeoutCount++;
+    if (gRetryCount < kMaxRetriesPerStep)
+    {
+      gRetryCount++;
+      write("[WARN] Cycle %lu: Unlock feedback timeout. Retrying (%lu/%d).",
+            gCycleIndex, gRetryCount, kMaxRetriesPerStep);
+      gState = ST_SEND_UNLOCK_1;
+      setTimer(tStep, kMotorSettleMs);
+    }
+    else
+    {
+      gCycleHasFault = 1;
+      write("[FAIL] Cycle %lu: Unlock feedback timeout after retry (state=0x%02X).",
+            gCycleIndex, gCurrentLockState);
+      finishCycle();
+    }
+  }
+}
