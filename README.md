@@ -13,6 +13,7 @@ are generic placeholders.
 
 ## Added so far
 
+- 01-test-automation-helpers/keyfob-500-cycle/: CAPL 500-cycle key fob lock/unlock script, play-protection and rolling-counter notes, Python CSV analyzer (`analyze_results.py`), and sample `RESULTS.md`
 - 04-portable-car-utilities/portable-12v-can-bench-logger.md: quick bench checklist for wake/sleep timing and cyclic frame checks
 - 04-portable-car-utilities/can_timeout_watch.py: parses frame timestamps and flags cyclic gaps in a CSV
 
