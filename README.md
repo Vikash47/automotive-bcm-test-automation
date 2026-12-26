@@ -13,10 +13,14 @@ are generic placeholders.
 
 ## Added so far
 
+- 01-test-automation-helpers/auto-relock-timer/: BCM auto re-lock timer test matrix, Python timing validator (`auto_relock_timer_check.py`), and computed `RESULTS.md`
 - 01-test-automation-helpers/canoe-restbus-automation/: class-based Python CANoe COM Restbus runner (`canoe_restbus_runner.py`) with `--mode live` (Windows) and `--mode mock` (macOS/Linux), CSV analyzer (`analyze_results.py`), and sample `RESULTS.md`
 - 01-test-automation-helpers/keyfob-500-cycle/: CAPL 500-cycle key fob lock/unlock script, play-protection and rolling-counter notes, Python CSV analyzer (`analyze_results.py`), and sample `RESULTS.md`
+- 02-uds-dtc-checklists/routine-control-31/: UDS RoutineControl (`0x31`) precondition and NRC checklist, Python response validator (`routine_control_check.py`), and computed `RESULTS.md`
+- 03-ears-coverage-and-truth-tables/wakeup-fallback-race-condition/: EARS spec and parallel wake-up fallback race-condition truth table, Python evaluator (`evaluate_wakeup_truth_table.py`), and computed `RESULTS.md`
 - 04-portable-car-utilities/portable-12v-can-bench-logger.md: quick bench checklist for wake/sleep timing and cyclic frame checks
 - 04-portable-car-utilities/can_timeout_watch.py: parses frame timestamps and flags cyclic gaps in a CSV
+- 04-portable-car-utilities/relay-feedback-bench-check/: 12V relay feedback wiring guide, fault classifier (`relay_feedback_check.py`), and computed `RESULTS.md`
 
 ## How I usually structure checks
 
