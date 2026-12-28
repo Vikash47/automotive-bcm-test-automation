@@ -14,6 +14,7 @@ are generic placeholders.
 ## Added so far
 
 - 01-test-automation-helpers/auto-relock-timer/: BCM auto re-lock timer test matrix, Python timing validator (`auto_relock_timer_check.py`), and computed `RESULTS.md`
+- 01-test-automation-helpers/can-checksum-check/: CAN `0x103` -> `0x203` application-level 8-bit checksum validation guide (CRC vs checksum notes), Python validator (`can_checksum_check.py`), and computed `RESULTS.md`
 - 01-test-automation-helpers/canoe-restbus-automation/: class-based Python CANoe COM Restbus runner (`canoe_restbus_runner.py`) with `--mode live` (Windows) and `--mode mock` (macOS/Linux), CSV analyzer (`analyze_results.py`), and sample `RESULTS.md`
 - 01-test-automation-helpers/keyfob-500-cycle/: CAPL 500-cycle key fob lock/unlock script, play-protection and rolling-counter notes, Python CSV analyzer (`analyze_results.py`), and sample `RESULTS.md`
 - 02-uds-dtc-checklists/routine-control-31/: UDS RoutineControl (`0x31`) precondition and NRC checklist, Python response validator (`routine_control_check.py`), and computed `RESULTS.md`
