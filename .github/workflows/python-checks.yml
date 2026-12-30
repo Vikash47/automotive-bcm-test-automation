@@ -1,0 +1,45 @@
+name: Python Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  check-scripts:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Syntax-check all Python scripts
+        run: |
+          python -m py_compile \
+            01-test-automation-helpers/auto-relock-timer/auto_relock_timer_check.py \
+            01-test-automation-helpers/can-checksum-check/can_checksum_check.py \
+            01-test-automation-helpers/canoe-restbus-automation/canoe_restbus_runner.py \
+            01-test-automation-helpers/canoe-restbus-automation/analyze_results.py \
+            01-test-automation-helpers/capl-timers-and-sequencing/sequential_tx_check.py \
+            01-test-automation-helpers/keyfob-500-cycle/analyze_results.py \
+            02-uds-dtc-checklists/routine-control-31/routine_control_check.py \
+            03-ears-coverage-and-truth-tables/wakeup-fallback-race-condition/evaluate_wakeup_truth_table.py \
+            04-portable-car-utilities/can_timeout_watch.py \
+            04-portable-car-utilities/relay-feedback-bench-check/relay_feedback_check.py \
+            04-portable-car-utilities/scpi-psu-automation/scpi_psu_runner.py
+
+      - name: Run standalone mock checks
+        run: |
+          python 01-test-automation-helpers/auto-relock-timer/auto_relock_timer_check.py
+          python 01-test-automation-helpers/can-checksum-check/can_checksum_check.py
+          python 01-test-automation-helpers/capl-timers-and-sequencing/sequential_tx_check.py
+          python 02-uds-dtc-checklists/routine-control-31/routine_control_check.py
+          python 03-ears-coverage-and-truth-tables/wakeup-fallback-race-condition/evaluate_wakeup_truth_table.py
+          python 04-portable-car-utilities/relay-feedback-bench-check/relay_feedback_check.py
+          python 04-portable-car-utilities/scpi-psu-automation/scpi_psu_runner.py --mode mock
