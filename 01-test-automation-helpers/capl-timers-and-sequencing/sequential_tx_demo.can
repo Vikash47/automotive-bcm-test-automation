@@ -1,0 +1,63 @@
+/*
+ * sequential_tx_demo.can
+ * Sanitized CAPL reference: event handlers, timers, and counter-based frame switching.
+ */
+
+variables
+{
+  msTimer tCyclic;
+  int gCycleCount = 0;
+  int gRunning = 0;
+  const int kPeriodMs = 1000;
+  const int kSwitchAfter = 10;
+
+  message 0x110 msgA;
+  message 0x120 msgB;
+}
+
+on start
+{
+  msgA.dlc = 8;
+  msgB.dlc = 8;
+  write("Press 's' to start cyclic transmission, 'x' to stop and reset.");
+}
+
+on key 's'
+{
+  if (!gRunning)
+  {
+    gRunning = 1;
+    gCycleCount = 0;
+    setTimer(tCyclic, kPeriodMs);
+    write("Started cyclic sequence.");
+  }
+}
+
+on key 'x'
+{
+  cancelTimer(tCyclic);
+  gRunning = 0;
+  gCycleCount = 0;
+  write("Stopped and reset cyclic sequence.");
+}
+
+on timer tCyclic
+{
+  gCycleCount++;
+
+  if (gCycleCount <= kSwitchAfter)
+  {
+    msgA.byte(0) = gCycleCount & 0xFF;
+    output(msgA);
+  }
+  else
+  {
+    msgB.byte(0) = gCycleCount & 0xFF;
+    output(msgB);
+  }
+
+  if (gRunning)
+  {
+    setTimer(tCyclic, kPeriodMs);
+  }
+}
