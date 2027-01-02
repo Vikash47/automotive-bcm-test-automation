@@ -28,6 +28,7 @@ jobs:
             01-test-automation-helpers/canoe-restbus-automation/analyze_results.py \
             01-test-automation-helpers/capl-timers-and-sequencing/sequential_tx_check.py \
             01-test-automation-helpers/keyfob-500-cycle/analyze_results.py \
+            02-uds-dtc-checklists/dtc-maturation-dematuration/dtc_debounce_check.py \
             02-uds-dtc-checklists/routine-control-31/routine_control_check.py \
             03-ears-coverage-and-truth-tables/wakeup-fallback-race-condition/evaluate_wakeup_truth_table.py \
             04-portable-car-utilities/can_timeout_watch.py \
@@ -39,6 +40,7 @@ jobs:
           python 01-test-automation-helpers/auto-relock-timer/auto_relock_timer_check.py
           python 01-test-automation-helpers/can-checksum-check/can_checksum_check.py
           python 01-test-automation-helpers/capl-timers-and-sequencing/sequential_tx_check.py
+          python 02-uds-dtc-checklists/dtc-maturation-dematuration/dtc_debounce_check.py
           python 02-uds-dtc-checklists/routine-control-31/routine_control_check.py
           python 03-ears-coverage-and-truth-tables/wakeup-fallback-race-condition/evaluate_wakeup_truth_table.py
           python 04-portable-car-utilities/relay-feedback-bench-check/relay_feedback_check.py
